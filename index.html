@@ -44,11 +44,11 @@ dialog label{display:block;margin:12px 0 4px;font-size:14px}dialog input{width:1
 const $=s=>document.querySelector(s);
 let S={convs:[],cur:null,key:'',model:'gemini-3.8-flash'};
 try{Object.assign(S,JSON.parse(localStorage.getItem('chat.v2')||'{}'))}catch(e){}
-const save=()=>{try{localStorage.setItem('chat.v2',JSON.stringify(S))}catch(e){}};
+const save=()=>{try{let o={};try{o=JSON.parse(localStorage.getItem('chat.v2')||'{}')}catch(e){}const g=new Set([...(o.gone||[]),...(S.gone||[])]);S.gone=[...g].slice(-200);(o.convs||[]).forEach(x=>{if(!g.has(x.id)&&!S.convs.some(y=>y.id===x.id))S.convs.push(x)});S.convs=S.convs.filter(x=>!g.has(x.id));localStorage.setItem('chat.v2',JSON.stringify(S))}catch(e){if(!warned){warned=true;alert('Penyimpanan di HP penuh. Obrolan terbaru tidak tersimpan.')}}};
 const cur=()=>S.convs.find(c=>c.id===S.cur);
 const esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const md=t=>t.split('```').map((p,i)=>i%2?'<div class="cw"><button class="cp" type="button">Salin</button><pre><code>'+esc(p.slice(p.indexOf('\n')+1))+'</code></pre></div>':esc(p).replace(/`([^`\n]+)`/g,'<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>').replace(/\n/g,'<br>')).join('');
-let ac=null;
+let ac=null,t0=0,warned=false;
 function setSel(){const s=$('#msel'),v=cur()?(cur().model||S.model):S.model;if(![...s.options].some(o=>o.value===v)){const o=document.createElement('option');o.value=o.textContent=v;s.appendChild(o)}s.value=v}
 function paint(){
   const c=cur(),log=$('#log');setSel();$('#ttl').textContent=c?c.title:'Obrolan baru';
@@ -59,7 +59,7 @@ function paint(){
 async function run(){let tm=false,to;
   const c=cur(),a={role:'assistant',content:'',status:'streaming'};
   let msgs=c.messages.filter(m=>(m.content||(m.att&&m.att.length))&&m.status!=='error').map(m=>({role:m.role,content:m.content,att:m.att}));let tot=0,k=msgs.length;while(k>0&&tot+msgs[k-1].content.length<=200000)tot+=msgs[--k].content.length;if(k===msgs.length)k=msgs.length-1;msgs=msgs.slice(k);while(msgs.length&&msgs[0].role!=='user')msgs.shift();
-  c.messages.push(a);ac=new AbortController();paint();
+  c.messages.push(a);ac=new AbortController();t0=Date.now();paint();
   try{
     const go=()=>fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(c.model||S.model)+':streamGenerateContent?alt=sse',{method:'POST',signal:ac.signal,headers:{'content-type':'application/json','x-goog-api-key':S.key},body:JSON.stringify({contents:msgs.map(m=>({role:m.role==='user'?'user':'model',parts:parts(m)}))})});let r;for(let n=0;;n++){to=setTimeout(()=>{tm=true;ac.abort()},45000);r=await go();clearTimeout(to);if((r.status===503||r.status===429)&&n<2){a.note='Server sibuk, mencoba lagi…';paint();await new Promise(z=>setTimeout(z,2500*(n+1)));continue}break}
     if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error((j.error&&j.error.message)||('Kesalahan '+r.status))}
@@ -67,15 +67,15 @@ async function run(){let tm=false,to;
     for(;;){const{done,value}=await rd.read();if(done)break;buf+=dec.decode(value,{stream:true}).replace(/\r\n/g,'\n');let i;
       while((i=buf.indexOf('\n\n'))>=0){const ev=buf.slice(0,i);buf=buf.slice(i+2);const l=ev.split('\n').find(x=>x.startsWith('data: '));if(!l)continue;
         try{const d=JSON.parse(l.slice(6));const tx=((d.candidates||[])[0]||{}).content;const z=tx&&tx.parts?tx.parts.map(q=>q.text||'').join(''):'';if(z){a.content+=z;paint()}}catch(e){}}}
-    a.status='complete';
+    if(!a.content)throw new Error('Model tidak memberi jawaban (mungkin diblokir atau kosong). Coba lagi atau ganti model.');a.status='complete';
   }catch(e){clearTimeout(to);if(e.name==='AbortError'&&!tm)a.status='stopped';else{a.status='error';a.err=tm?'Terlalu lama menunggu. Coba lagi atau ganti model di ⚙.':e.message}}
   ac=null;save();paint();
 }
 $('#f').onsubmit=e=>{e.preventDefault();
-  if(ac){ac.abort();return}
+  if(ac){if(Date.now()-t0>800)ac.abort();return}
   const t=$('#t').value.trim();if(!t&&!pend.length)return;
   if(!S.key){$('#k').value='';$('#m').value=S.model;$('#set').showModal();return}
-  let c=cur();if(!c){c={id:String(Date.now()),title:(t||pend[0].name).slice(0,40),model:S.model,messages:[]};S.convs.push(c);S.cur=c.id}
+  let c=cur();if(!c){c={id:String(Date.now()),title:Array.from(t||pend[0].name).slice(0,40).join(''),model:S.model,messages:[]};S.convs.push(c);S.cur=c.id}
   c.messages.push({role:'user',content:t,status:'complete',att:pend.map(a=>({id:a.id,name:a.name,type:a.type,text:a.text}))});pend=[];chips();$('#t').value='';$('#t').style.height='auto';run();
 };
 $('#t').oninput=e=>{e.target.style.height='auto';e.target.style.height=e.target.scrollHeight+'px'};
@@ -86,8 +86,8 @@ $('#log').onclick=e=>{const t=e.target;
 $('#msel').onchange=e=>{const c=cur();if(c)c.model=e.target.value;else S.model=e.target.value;save()};
 $('#list').onclick=e=>{const d=e.target.dataset;
   if(d.id){S.cur=d.id;save();$('#side').classList.remove('o');paint()}
-  else if(d.ren){const c=S.convs.find(x=>x.id===d.ren),n=prompt('Nama baru',c.title);if(n&&n.trim()){c.title=n.trim().slice(0,60);save();paint()}}
-  else if(d.del){if(confirm('Hapus obrolan ini?')){if(ac&&S.cur===d.del)ac.abort();S.convs=S.convs.filter(x=>x.id!==d.del);if(S.cur===d.del)S.cur=null;save();paint()}}};
+  else if(d.ren){const c=S.convs.find(x=>x.id===d.ren),n=prompt('Nama baru',c.title);if(n&&n.trim()){c.title=Array.from(n.trim()).slice(0,60).join('');save();paint()}}
+  else if(d.del){if(confirm('Hapus obrolan ini?')){if(ac&&S.cur===d.del)ac.abort();S.gone=(S.gone||[]).concat(d.del);S.convs=S.convs.filter(x=>x.id!==d.del);if(S.cur===d.del)S.cur=null;save();paint()}}};
 $('#new').onclick=()=>{S.cur=null;save();$('#side').classList.remove('o');paint()};
 $('#menu').onclick=()=>$('#side').classList.add('o');$('#closeSide').onclick=()=>$('#side').classList.remove('o');
 $('#gear').onclick=()=>{$('#k').value=S.key;$('#m').value=S.model;$('#set').showModal()};
